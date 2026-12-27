@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Margin Notes: a blog with comments</title>
+<style>
+:root{--bg:#f3f6f4;--card:#fff;--ink:#17261f;--mute:#56665e;--line:#cfdad4;--accent:#1d6b4f;--on:#fff;--mark:#ffe27a;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#121b17;--card:#1a2621;--ink:#e6efea;--mute:#9db0a6;--line:#31433b;--accent:#7ed3ae;--on:#0f1a15;--mark:#6b5a12;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 Georgia,serif}
+header,main{max-width:680px;margin:auto;padding:16px}
+header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;border-bottom:2px solid var(--ink)}
+h1{margin:0 auto 0 0;font-size:1.6rem}
+h1 span{background:linear-gradient(transparent 55%,var(--mark) 55%);cursor:pointer}
+h2,h3{line-height:1.25;overflow-wrap:anywhere}
+article{border-bottom:1px solid var(--line);padding:8px 0 16px}
+.body{white-space:pre-wrap;overflow-wrap:anywhere}
+.meta{color:var(--mute);font:14px system-ui,sans-serif}
+button,input,textarea{font:15px system-ui,sans-serif;border-radius:6px;padding:9px 12px}
+button{border:1px solid var(--accent);background:var(--accent);color:var(--on);cursor:pointer}
+button.alt{background:transparent;color:var(--accent)}
+input,textarea{width:100%;margin:6px 0;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+.comment{background:var(--card);border-left:4px solid var(--mark);padding:8px 12px;margin:10px 0}
+#msg{color:var(--accent);font:15px system-ui;min-height:1.5em;margin:0}
+</style>
+</head>
+<body>
+<header><h1><span onclick="go('home')">Margin Notes</span></h1><nav id="nav"></nav></header>
+<main><p id="msg" role="status"></p><div id="app"></div></main>
+<script>
+/* ---------- Database (localStorage) ---------- */
+let db = {users:[], posts:[], comments:[], session:null};
+try { db = JSON.parse(localStorage.getItem('blogdb')) || db; } catch(e) {}
+const save = () => { try { localStorage.setItem('blogdb', JSON.stringify(db)); } catch(e) {} };
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2,8);
+const hash = async s => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))]
+  .map(b => b.toString(16).padStart(2,'0')).join('');
+
+/* ---------- REST-style API (runs in the browser) ----------
+   POST /register, /login, /logout
+   GET/POST /posts          GET/PUT/DELETE /posts/:id
+   POST /posts/:id/comments DELETE /comments/:id           */
+async function api(method, path, data = {}) {
+  const [res, id, sub] = path.split('/').filter(Boolean);
+  const me = db.users.find(u => u.id === db.session);
+  const fail = m => { throw new Error(m); };
+  const need = () => me || fail('Log in to do that.');
+  const text = k => (data[k] || '').trim() || fail('Please fill in the ' + k + '.');
+  const own = x => { if (!x) fail('Not found.'); if (x.userId !== need().id) fail('You can only change your own content.'); return x; };
+  let out;
+  if (res === 'register') {
+    const name = text('username'), pw = data.password || '';
+    if (pw.length < 6) fail('Use a password of at least 6 characters.');
+    const salt = uid(), h = await hash(salt + pw);
+    if (db.users.some(u => u.name.toLowerCase() === name.toLowerCase())) fail('That username is taken.');
+    const u = {id:uid(), name, salt, hash:h}; db.users.push(u); db.session = u.id;
+  } else if (res === 'login') {
+    const u = db.users.find(u => u.name.toLowerCase() === text('username').toLowerCase());
+    if (!u || u.hash !== await hash(u.salt + (data.password || ''))) fail('Wrong username or password.');
+    db.session = u.id;
+  } else if (res === 'logout') {
+    db.session = null;
+  } else if (res === 'posts' && sub === 'comments') {
+    if (!db.posts.some(p => p.id === id)) fail('Post not found.');
+    db.comments.push({id:uid(), postId:id, userId:need().id, body:text('comment'), date:Date.now()});
+  } else if (res === 'posts') {
+    const post = db.posts.find(p => p.id === id);
+    if (method === 'GET') return id ? post : [...db.posts].reverse();
+    if (method === 'POST') { out = {id:uid(), userId:need().id, title:text('title'), body:text('story'), date:Date.now()}; db.posts.push(out); }
+    if (method === 'PUT') { out = own(post); Object.assign(out, {title:text('title'), body:text('story')}); }
+    if (method === 'DELETE') { own(post); db.posts = db.posts.filter(p => p.id !== id); db.comments = db.comments.filter(c => c.postId !== id); }
+  } else if (res === 'comments') {
+    own(db.comments.find(c => c.id === id));
+    db.comments = db.comments.filter(c => c.id !== id);
+  }
+  save();
+  return out;
+}
+
+/* ---------- Interface ---------- */
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const author = x => esc(db.users.find(u => u.id === x.userId)?.name || 'Unknown') + ', ' + new Date(x.date).toLocaleDateString();
+const say = m => $('#msg').textContent = m;
+const btn = (label, js, alt = 'alt') => `<button class="${alt}" onclick="${js}">${label}</button>`;
+
+async function go(view, id) {
+  say('');
+  const me = db.users.find(u => u.id === db.session);
+  $('#nav').innerHTML = me
+    ? btn('Write a post', "go('edit')", '') + ' ' + btn('Log out', 'logout()')
+    : btn('Log in or register', "go('auth')");
+  let h = '';
+  if (view === 'auth') {
+    h = `<h2>Log in or register</h2>
+      <input id="u" placeholder="Username" autocomplete="username">
+      <input id="p" type="password" placeholder="Password (6+ characters)">
+      ${btn('Log in', "auth('login')", '')} ${btn('Create account', "auth('register')")}`;
+  } else if (view === 'edit') {
+    const p = id ? await api('GET', '/posts/' + id) : {title:'', body:''};
+    h = `<h2>${id ? 'Edit post' : 'New post'}</h2>
+      <input id="t" placeholder="Title" value="${esc(p.title)}">
+      <textarea id="b" rows="10" placeholder="Your story">${esc(p.body)}</textarea>
+      ${btn(id ? 'Save changes' : 'Publish', `savePost('${id || ''}')`, '')}`;
+  } else if (view === 'post') {
+    const p = await api('GET', '/posts/' + id);
+    const list = db.comments.filter(c => c.postId === id);
+    h = `<article><h2>${esc(p.title)}</h2><div class="meta">${author(p)}</div><p class="body">${esc(p.body)}</p>
+      ${me?.id === p.userId ? btn('Edit', `go('edit','${id}')`) + ' ' + btn('Delete', `remove(this,'/posts/${id}')`) : ''}</article>
+      <h3>Comments (${list.length})</h3>` +
+      list.map(c => `<div class="comment"><div class="meta">${author(c)}</div><div class="body">${esc(c.body)}</div>
+        ${me?.id === c.userId ? btn('Delete', `remove(this,'/comments/${c.id}','${id}')`) : ''}</div>`).join('') +
+      (me ? `<textarea id="c" rows="3" placeholder="Add a comment"></textarea>${btn('Post comment', `comment('${id}')`, '')}`
+          : '<p class="meta">Log in to comment.</p>');
+  } else {
+    const posts = await api('GET', '/posts');
+    h = posts.map(p => `<article><h2>${esc(p.title)}</h2><div class="meta">${author(p)}</div>
+      <p class="body">${esc(p.body.slice(0,160))}${p.body.length > 160 ? '…' : ''}</p>
+      ${btn('Read and comment', `go('post','${p.id}')`)}</article>`).join('')
+      || '<p>No posts yet. Log in and write the first one.</p>';
+  }
+  $('#app').innerHTML = h;
+}
+
+const run = async fn => { try { await fn(); } catch(e) { say(e.message); } };
+const auth = type => run(async () => { await api('POST', '/' + type, {username:$('#u').value, password:$('#p').value}); await go('home'); });
+const logout = () => run(async () => { await api('POST', '/logout'); await go('home'); });
+const savePost = id => run(async () => {
+  const p = await api(id ? 'PUT' : 'POST', '/posts' + (id ? '/' + id : ''), {title:$('#t').value, story:$('#b').value});
+  await go('post', p.id);
+});
+const comment = id => run(async () => { await api('POST', `/posts/${id}/comments`, {comment:$('#c').value}); await go('post', id); });
+function remove(button, path, postId) {
+  if (button.textContent !== 'Confirm delete') { button.textContent = 'Confirm delete'; return; }
+  run(async () => { await api('DELETE', path); await go(postId ? 'post' : 'home', postId); });
+}
+go('home');
+</script>
+</body>
+</html>
